@@ -44,6 +44,10 @@ Bearer-authenticated calls with the one token:
 codeg-cli extension install <path-or-url> -y
 ```
 
+## BrimDeck
+
+A ready-to-paste BrimDeck quota script for the same data source lives in [`brimdeck-token-pass.js`](brimdeck-token-pass.js): paste it into the quota source's code box, put your key in the row's API-key field, and it shows the Token Pass 5-hour window and monthly allowance as progress bars (plus AI Gateway balance/lifetime spend).
+
 ## Develop
 
 ```sh

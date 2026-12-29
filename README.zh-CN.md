@@ -42,6 +42,10 @@
 codeg-cli extension install <path-or-url> -y
 ```
 
+## BrimDeck
+
+同一数据源的 BrimDeck 配额脚本见 [`brimdeck-token-pass.js`](brimdeck-token-pass.js)：粘进配额来源的代码框，密钥填在该行的 API 密钥栏，即可以进度条显示 Token Pass 5 小时窗口与月度额度（另含 AI Gateway 余额/累计消费）。
+
 ## 开发
 
 ```sh

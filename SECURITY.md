@@ -15,7 +15,10 @@
 > unhandled rejection；S8 允许清单同步 v1.4 的 `node:fs`/`node:path` 与
 > SDK 自身引入的 node 内建模块（如 `node:async_hooks`）；v1.6 —— S6/S10
 > 明确 `onSource` 诊断回调为 best-effort：其返回的被拒 Promise 被就地吞
-> 掉，永不产生 unhandled rejection。
+> 掉，永不产生 unhandled rejection；v1.7 —— 展示变更：余额条目
+> （balance/total_used/remaining 的 USD 列表）移除，改为月度额度进度条
+> （月总额 = 5 × window.limit，剩余超总额不显示）——S5 收窄规则不变，
+> 仅输出形态变化。
 
 > 本文件是本项目安全审查的**唯一边界**：review 只核对 S1–S10 的符合性，
 > 每项判定 PASS / FAIL 并给出 file:line 证据。禁止在未先修订本文件（新增

@@ -39,9 +39,11 @@
 | 身份 200 但缺 `user` 或 `user.username/name` 均非非空 string | `user: unexpected identity shape`；credits 可用则仍显示（label `Vercel`），否则不显示 |
 | `user.billing.plan` 为非空 string → PLAN_NAMES own-property 映射（hobby/pro/business/enterprise），否则 kebab-lowercase plain id（`[a-z][a-z0-9-]{0,63}`）→ `-` 转空格；其余（含 `__proto__`/`constructor`/大写/下划线）→ plan null（静默） | plan 命名 |
 | credits：**没有任何一个**已知字段（`balance`、`total_used`、`token_pass`）为可解析形态 → `gateway credits: unexpected shape`；身份可用的部分照常显示 | — |
-| `balance`/`total_used`：数字须有限；字符串须 `^\d+(\.\d+)?$`；合法即各一条余额（`ai-gateway-credits` remaining / `ai-gateway-spent` used）；某字段提供但不合法 → 该条静默跳过（credits 整体仍可用时）；**没有任何一个**已知字段可解析 → `gateway credits: unexpected shape` | — |
+| `balance`/`total_used`：仅参与 credits 可用性判定（见上），**不再展示为余额条目** | — |
 | `token_pass` 为 null 或缺失 → 无条目、无告警；提供但非 plain object → `gateway credits: unexpected token_pass shape`，其余字段照常解析 | — |
 | `token_pass.remaining`：同 money 规则；`null`（读不到）→ 无条目、无告警 | — |
+| 窗口顺序：`token-pass-window`（5 小时）在前，`token-pass-monthly` 在后 | 展示顺序 |
+| 月度额度进度条 `token-pass-monthly`：月总额 = 5 × `window.limit`（窗口上限是月额度的 20%），无窗口（Plus）时按 $5 档取 5；usedPercent = (月总额 − remaining)/月总额，resetsAt = `token_pass.resets_at`，durationMins 43200；remaining > 月总额（Plus 单位/按比例折算）→ 无条目（不硬算百分比） | 月额度进度条 |
 | `token_pass.window`：`used`/`limit` 均须有限正数 → 窗口 `token-pass-window`（usedPercent = used/limit，截断 0–100，durationMins 300，resetsAt 为 ISO 解析毫秒或 null）；Plus/无活跃窗口/零用量/畸形 → 无窗口、静默 | — |
 | 金额展示保留两位小数；百分比一位小数 | — |
 

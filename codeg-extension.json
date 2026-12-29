@@ -1,7 +1,7 @@
 {
   "format": 1,
   "id": "ikelvingo.vercel-usage",
-  "version": "0.2.4",
+  "version": "0.2.6",
   "codeg": ">=0.56.0",
   "api": 1,
   "title": {

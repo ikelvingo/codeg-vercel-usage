@@ -337,51 +337,17 @@ export async function fetchUsage(
   if (credits.ok && !creditsOk) problems.push("gateway credits: unexpected shape")
   if (creditsOk) {
     const body = credits.value as Record<string, unknown> // narrowed by creditsUsable above
-    const balance = decimal(body.balance)
-    if (balance !== null && balance >= 0) {
-      balances.push({
-        id: "ai-gateway-credits",
-        label: "AI Gateway credits",
-        unit: "USD",
-        remaining: round2(balance),
-        used: null,
-        limit: null,
-      })
-    }
-    const spent = decimal(body.total_used)
-    if (spent !== null && spent >= 0) {
-      balances.push({
-        id: "ai-gateway-spent",
-        label: "AI Gateway lifetime spend",
-        unit: "USD",
-        remaining: null,
-        used: round2(spent),
-        limit: null,
-      })
-    }
     const pass = body.token_pass
     if (pass !== undefined && pass !== null) {
       if (!isPlainObject(pass)) {
         problems.push("gateway credits: unexpected token_pass shape")
       } else {
-        const remaining = decimal(pass.remaining)
-        // `remaining: null` means the pass balance is momentarily
-        // unreadable: no entry, and no warning for a state Vercel sends.
-        if (remaining !== null && remaining >= 0) {
-          balances.push({
-            id: "token-pass-credits",
-            label: "Token Pass credits",
-            unit: "USD",
-            remaining: round2(remaining),
-            used: null,
-            limit: null,
-          })
-        }
         const window = isPlainObject(pass.window) ? pass.window : undefined
+        const remaining = decimal(pass.remaining)
+        // The live 5-hour window first (the card lists windows in push
+        // order); Plus and no active window have none.
         const used = decimal(window?.used)
         const limit = decimal(window?.limit)
-        // Only a live 5-hour window shows ($5 pass); Plus and no active
-        // window have none.
         if (used !== null && used > 0 && limit !== null && limit > 0) {
           windows.push({
             id: "token-pass-window",
@@ -390,6 +356,25 @@ export async function fetchUsage(
             resetsAt: isoMs(window?.resets_at),
             durationMins: 300,
           })
+        }
+        // Then the monthly allowance progress: the window cap is 20% of
+        // the monthly allowance, so the total (in the API's units) is
+        // 5 × window.limit; without a window (Plus) the $5 tier's total
+        // is 5. A remaining above that total (prorated or Plus units)
+        // has no honest percent and shows no bar. `remaining: null`
+        // means the pass balance is momentarily unreadable: no entry,
+        // and no warning for a state Vercel sends.
+        if (remaining !== null && remaining >= 0) {
+          const monthlyTotal = limit !== null && limit > 0 ? limit * 5 : 5
+          if (remaining <= monthlyTotal) {
+            windows.push({
+              id: "token-pass-monthly",
+              label: "Token Pass monthly",
+              usedPercent: round1(((monthlyTotal - remaining) / monthlyTotal) * 100),
+              resetsAt: isoMs(pass.resets_at),
+              durationMins: 43_200,
+            })
+          }
         }
       }
     }

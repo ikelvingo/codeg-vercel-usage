@@ -318,13 +318,12 @@ describe("fetchUsage (contract §2–§3)", () => {
     expect(account?.label).toBe("jdoe")
     expect(account?.plan).toBe("Pro")
     expect(account?.windows).toEqual([
+      // The live 5-hour window first, the monthly allowance second.
       { id: "token-pass-window", label: "Token Pass 5 hours", usedPercent: 31.3, resetsAt: WINDOW_RESET_MS, durationMins: 300 },
+      // Monthly: total = 5 × window.limit = 20; consumed = 20 − 12.34 = 7.66 → 38.3%
+      { id: "token-pass-monthly", label: "Token Pass monthly", usedPercent: 38.3, resetsAt: PASS_RESET_MS, durationMins: 43200 },
     ])
-    expect(account?.balances).toEqual([
-      { id: "ai-gateway-credits", label: "AI Gateway credits", unit: "USD", remaining: 95.5, used: null, limit: null },
-      { id: "ai-gateway-spent", label: "AI Gateway lifetime spend", unit: "USD", remaining: null, used: 4.5, limit: null },
-      { id: "token-pass-credits", label: "Token Pass credits", unit: "USD", remaining: 12.34, used: null, limit: null },
-    ])
+    expect(account?.balances).toEqual([])
     expect(calls[0]?.url).toBe("/v2/user")
     expect(calls[1]?.url).toBe("/v1/credits")
     expect(calls[0]?.auth).toBe(`Bearer ${TOKEN_A}`)
@@ -374,7 +373,8 @@ describe("fetchUsage (contract §2–§3)", () => {
     expect(problems).toEqual(["user: unexpected identity shape"])
     expect(account?.label).toBe("Vercel") // no name to show: the plain label
     expect(account?.plan).toBeNull()
-    expect(account?.balances).toHaveLength(3)
+    expect(account?.balances).toEqual([])
+    expect(account?.windows?.map((w) => w.id)).toEqual(["token-pass-window", "token-pass-monthly"])
   })
 
   it("keeps the identity side when the credits read is unusable (HTTP 200)", async () => {
@@ -405,20 +405,21 @@ describe("fetchUsage (contract §2–§3)", () => {
     const { account, problems } = await fetchUsage(credential("vck_gatewaykey"))
     expect(problems).toEqual(["user: HTTP 401"])
     expect(account?.label).toBe("Vercel")
-    expect(account?.balances).toHaveLength(3)
+    expect(account?.balances).toEqual([])
+    expect(account?.windows?.map((w) => w.id)).toEqual(["token-pass-window", "token-pass-monthly"])
   })
 
   it.each([
-    ["an unparseable balance string", { balance: "abc" }, ["gateway credits: unexpected shape"], []],
-    ["a NaN balance", { balance: Number.NaN }, ["gateway credits: unexpected shape"], []],
-    ["a negative-shaped string", { balance: "-1" }, ["gateway credits: unexpected shape"], []],
-    ["a zero balance", { balance: "0.00" }, [], [0]],
-    ["an invalid balance beside a valid total_used", { balance: "abc", total_used: "3.00" }, [], []],
-  ] as const)("credits %s", async (_name, creditsBody, expected, remaining) => {
+    ["an unparseable balance string", { balance: "abc" }, ["gateway credits: unexpected shape"]],
+    ["a NaN balance", { balance: Number.NaN }, ["gateway credits: unexpected shape"]],
+    ["a negative-shaped string", { balance: "-1" }, ["gateway credits: unexpected shape"]],
+    ["a zero balance", { balance: "0.00" }, []],
+    ["an invalid balance beside a valid total_used", { balance: "abc", total_used: "3.00" }, []],
+  ] as const)("credits %s (usability only; balances are no longer shown)", async (_name, creditsBody, expected) => {
     stubFetch((url) => (url.pathname === "/v1/credits" ? { body: creditsBody } : okRoutes()(url, undefined)))
     const { account, problems } = await fetchUsage(credential(TOKEN_A))
     expect(problems).toEqual(expected)
-    expect(account?.balances?.filter((balance) => balance.id === "ai-gateway-credits").map((balance) => balance.remaining)).toEqual(remaining)
+    expect(account?.balances).toEqual([])
   })
 
   it("skips a missing or unreadable token_pass silently", async () => {
@@ -426,7 +427,8 @@ describe("fetchUsage (contract §2–§3)", () => {
       stubFetch((url) => (url.pathname === "/v1/credits" ? { body: { balance: "5", token_pass: tokenPass } } : okRoutes()(url, undefined)))
       const { account, problems } = await fetchUsage(credential(TOKEN_A))
       expect(problems).toEqual([])
-      expect(account?.balances?.filter((balance) => balance.id.startsWith("token-pass"))).toEqual([])
+      expect(account?.balances).toEqual([])
+      expect(account?.windows).toEqual([])
     }
   })
 
@@ -434,10 +436,11 @@ describe("fetchUsage (contract §2–§3)", () => {
     stubFetch((url) => (url.pathname === "/v1/credits" ? { body: { balance: "999.00", token_pass: 42 } } : okRoutes()(url, undefined)))
     const { account, problems } = await fetchUsage(credential(TOKEN_A))
     expect(problems).toEqual(["gateway credits: unexpected token_pass shape"])
-    expect(account?.balances?.map((balance) => balance.remaining)).toEqual([999])
+    expect(account?.balances).toEqual([])
+    expect(account?.windows).toEqual([])
   })
 
-  it("a Plus pass (no 5-hour window) shows its balance and no window", async () => {
+  it("a Plus pass (no window, remaining above the $5 tier total) shows no bars", async () => {
     stubFetch((url) =>
       url.pathname === "/v1/credits"
         ? { body: { balance: "3.00", total_used: "10.00", token_pass: { remaining: "180.00", resets_at: null, window: null } } }
@@ -445,18 +448,30 @@ describe("fetchUsage (contract §2–§3)", () => {
     )
     const { account, problems } = await fetchUsage(credential(TOKEN_A))
     expect(problems).toEqual([])
-    expect(account?.windows).toEqual([])
-    expect(account?.balances?.map((balance) => balance.remaining ?? balance.used)).toEqual([3, 10, 180])
+    expect(account?.windows).toEqual([]) // 180 > 5×(no limit): no honest percent
+    expect(account?.balances).toEqual([])
   })
 
-  it("skips a zero or unusable window silently (used must be positive)", async () => {
+  it("skips a zero or unusable 5h window silently (used must be positive); the monthly bar stays", async () => {
     for (const window of [undefined, null, { used: "0", limit: "4" }, { used: "x", limit: "4" }, { used: "2" }, 42]) {
       stubFetch((url) =>
         url.pathname === "/v1/credits" ? { body: { balance: "5", token_pass: { remaining: "1", window } } } : okRoutes()(url, undefined),
       )
       const { account, problems } = await fetchUsage(credential(TOKEN_A))
       expect(problems).toEqual([])
-      expect(account?.windows).toEqual([])
+      // No resets_at in these bodies. Total = 5 × limit when the window
+      // carries one ({...,limit:"4"} → 20 → (20−1)/20 = 95%), else 5
+      // (→ 80%).
+      const withLimit = typeof window === "object" && window !== null && window.limit === "4"
+      expect(account?.windows).toEqual([
+        {
+          id: "token-pass-monthly",
+          label: "Token Pass monthly",
+          usedPercent: withLimit ? 95 : 80,
+          resetsAt: null,
+          durationMins: 43200,
+        },
+      ])
     }
   })
 
@@ -467,6 +482,8 @@ describe("fetchUsage (contract §2–§3)", () => {
     const { account } = await fetchUsage(credential(TOKEN_A))
     expect(account?.windows).toEqual([
       { id: "token-pass-window", label: "Token Pass 5 hours", usedPercent: 100, resetsAt: null, durationMins: 300 },
+      // remaining 1 of total 5×4=20 → (20−1)/20 = 95% used
+      { id: "token-pass-monthly", label: "Token Pass monthly", usedPercent: 95, resetsAt: null, durationMins: 43200 },
     ])
   })
 
@@ -647,7 +664,8 @@ describe("the usageReport handler (fault matrix §5, logs §6)", () => {
     const host = await load()
     const result = (await host.requestContrib("usageReport", "vercel", {})) as UsageReportLike
     expect(result.accounts[0]?.label).toBe("Vercel") // the credits side really ran
-    expect(result.accounts[0]?.balances).toHaveLength(3)
+    expect(result.accounts[0]?.balances).toEqual([])
+    expect(result.accounts[0]?.windows?.map((w) => w.id)).toEqual(["token-pass-window", "token-pass-monthly"])
     expect(host.logs.filter((line) => line.level === "warn").map((line) => line.message)).toEqual(["usageReport: user: invalid response"])
     await host.unload()
   })
@@ -768,8 +786,8 @@ describe("the usageReport handler (fault matrix §5, logs §6)", () => {
     )
     const host = await load()
     const first = (await host.requestContrib("usageReport", "vercel", {})) as UsageReportLike
-    expect(first.accounts[0]?.balances?.map((balance) => balance.remaining)).toEqual([999])
-    expect(first.accounts[0]?.windows).toEqual([])
+    expect(first.accounts[0]?.balances).toEqual([])
+    expect(first.accounts[0]?.windows).toEqual([]) // token_pass=42: nothing honest to show
     expect(host.logs.filter((line) => line.level === "warn").map((line) => line.message)).toEqual(["usageReport: gateway credits: unexpected token_pass shape"])
     // 15 s TTL: refetch at 15,000 ms, not before.
     vi.setSystemTime(new Date(Date.now() + 14_999))
