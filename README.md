@@ -17,11 +17,11 @@ To read Vercel usage, the extension needs **all** of the following:
 
 ### Credential sources (by priority)
 
-1. **The extension's `token` setting** — paste your token once in the extension's settings; Codeg stores it in the **system keychain**, never shows it again, and only replacing it with a new value changes it. This is the recommended source.
+1. **The extension's `token` setting** — paste your token once in the extension's settings; Codeg stores it in the **system keychain** (or its owner-only per-extension secret file when no keyring exists), never shows it again, and only replacing it with a new value changes it. This is the recommended source.
 2. Environment variables, first defined one wins (even **empty**, which is treated as explicitly signed out): `VERCEL_TOKEN`, `VERCEL_API_TOKEN`, `VERCEL_ACCESS_TOKEN`, `AI_GATEWAY_API_KEY`. Useful outside Codeg's env-filtered extension processes.
 3. Neither available → the card shows nothing (no fake account, no error spam).
 
-The extension reads **no local credential files**.
+Beyond the two endpoints above, the extension reads only Codeg's own per-extension secret file (read-only) — no other local credential files.
 
 An **AI Gateway API key** (`vck_…`) can only answer the credits side; the card then shows under the plain `Vercel` label without a plan. A **Vercel access token** answers both.
 

@@ -8,12 +8,12 @@
 | 输入 | 期望 |
 |---|---|
 | 扩展 secret 设置 `token`（OS keychain 存储，永不再回显，只能重新填入）非空且可作 header（可打印 ASCII） | 使用它，**优先于 env** |
-| secret 读取抛错（keychain 不可用） | 回退 env，不死卡 |
-| secret 已存储但不可作 header（空白/控制字符） | 该值作废，回退 env |
+| keychain 无值/值不可作 header | 先试宿主 dataDir 内 `settings-secrets.json`（format 1，`values.token`，路径只来自 `codeg.extension.dataDir`，内容永不进日志），再降级 env |
+| secret 读取抛错（keychain 不可用） | 先试 secret 文件，再回退 env，debug 报 `keychain-error`，不死卡 |
 | env `VERCEL_TOKEN` / `VERCEL_API_TOKEN` / `VERCEL_ACCESS_TOKEN` / `AI_GATEWAY_API_KEY`：按此顺序，**第一个已定义者**生效——非空可打印 ASCII 则 trim 后使用；trim 后仍含空白或控制字符 → null | 使用它 |
 | env 已定义但为空（显式登出） | null，终局（不尝试其他 env） |
 | 都没有 | null，卡片空白 |
-| 不读取任何本地文件（CLI auth 文件兜底已删除）；日志或错误输出 | 永不出现 token、fingerprint、URL、响应正文、异常原文 |
+| 不读其他任何本地文件（CLI auth 文件兜底已删除）；日志或错误输出 | 永不出现 token、fingerprint、URL、响应正文、异常原文 |
 
 ## 2. 读取与分类（fetchUsage）
 
@@ -56,7 +56,7 @@
 | 凭证变化仅在 handler 观察时生效（无新请求不触发） | 允许（记录在案的模型限制） |
 | 未登录 | 每次返回空，不缓存；警告 ≤ 1 条/60s |
 | handler 永不 reject（含任意上游异常） | catch 后返回 `{accounts:[]}`；无 unhandled rejection |
-| logger 抛错（含读路径的 `for…logProblem`） | fail-closed：日志抛错 ⇒ 该次读取整体失败 ⇒ 返回 `{accounts:[]}`（部分成功也不展示）；顶层 catch 对其再包一层 try/catch，不递归记录 |
+| logger 抛错或返回被拒 Promise（含读路径的 `for…await logProblem`） | fail-closed：日志失败 ⇒ 该次读取整体失败 ⇒ 返回 `{accounts:[]}`（部分成功也不展示）；无 unhandled rejection；顶层 catch 对其再包一层 try/catch，不递归记录 |
 
 ## 5. 故障注入矩阵（验收时逐条复现）
 

@@ -19,6 +19,8 @@
 import { defineExtension } from "@spacering-net/codeg-extension"
 import type { ExtensionUsageAccount, UsageReportResult } from "@spacering-net/codeg-extension"
 import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
 const DEFAULT_API_BASE = "https://api.vercel.com"
 const DEFAULT_GATEWAY_BASE = "https://ai-gateway.vercel.sh"
@@ -97,23 +99,83 @@ export interface SecretStore {
 const TOKEN_SETTING = "token"
 
 /**
- * The credential the user is in charge of: the extension's secret setting
- * first — the keychain value, never shown again, only re-fillable — then
- * the environment. A stored secret that cannot go in a header falls back
- * to the environment rather than dead-ending the card.
+ * Where the answer came from: the keychain value, the extension's own
+ * owner-only secret file (`keychain-file`, the host's fallback store when
+ * no OS keyring exists), the environment, or nothing (`keychain-error`
+ * separates a host keychain that threw from one that answered empty).
  */
-export async function resolveCredential(store: SecretStore, env: NodeJS.ProcessEnv = process.env): Promise<Credential | null> {
+export type CredentialSource = "keychain" | "keychain-file" | "keychain-error" | "env" | "none"
+
+/**
+ * Codeg's own secret store beside the keychain: the owner-only
+ * `settings-secrets.json` in the extension's data dir, where the settings
+ * UI writes a pasted secret when no OS keyring exists. On keyring-less
+ * hosts `secrets/get` answers empty while the file holds the value, so
+ * this file — whose path only ever comes from the host — is read when the
+ * keychain side has no answer. Its contents never reach a log.
+ */
+function readSecretFile(path: string | null | undefined): Credential | null {
+  if (!path) return null
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as { format?: unknown; values?: unknown }
+    if (parsed?.format !== 1 || !isPlainObject(parsed.values)) return null
+    return toCredential(parsed.values[TOKEN_SETTING])
+  } catch {
+    return null // absent, unreadable or not this format: no credential here
+  }
+}
+
+export async function resolveCredential(
+  store: SecretStore,
+  env: NodeJS.ProcessEnv = process.env,
+  onSource?: (source: CredentialSource) => unknown,
+  secretFile?: string | null,
+): Promise<Credential | null> {
+  // Diagnostics are best-effort: a callback that answers a rejected
+  // promise must not leave an unhandled rejection behind the read.
+  const report = (source: CredentialSource): void => {
+    try {
+      const returned = onSource?.(source)
+      if (typeof (returned as { then?: unknown } | undefined)?.then === "function") {
+        void (returned as Promise<unknown>).then(undefined, () => undefined)
+      }
+    } catch {
+      // Diagnostics are best-effort: a throwing callback stays silent.
+    }
+  }
   let stored: string | null | undefined
+  let keychainError = false
   try {
     stored = (await store.secrets.get({ key: TOKEN_SETTING })).value
   } catch {
-    stored = undefined // no keychain answer: the environment decides
+    keychainError = true // the host keychain itself failed: report that
+    stored = undefined // and let the file and the environment decide
   }
   if (typeof stored === "string") {
     const credential = toCredential(stored)
-    if (credential) return credential
+    if (credential) {
+      report("keychain")
+      return credential
+    }
+    // The keychain answered with an unusable value: that is the user's
+    // explicit configuration, so only the lower rungs decide — the file
+    // stays out until the keychain itself had no answer at all.
+    const fromEnv = readToken(env)
+    report(fromEnv ? "env" : "none")
+    return fromEnv
   }
-  return readToken(env)
+  const fromFile = readSecretFile(secretFile)
+  if (fromFile) {
+    report("keychain-file")
+    return fromFile
+  }
+  if (keychainError) {
+    report("keychain-error")
+    return readToken(env)
+  }
+  const fromEnv = readToken(env)
+  report(fromEnv ? "env" : "none")
+  return fromEnv
 }
 
 /** Why one read failed; the log shows the classification, never a message. */
@@ -376,8 +438,10 @@ export function createUsageReportHandler(deps: UsageHandlerDeps = {}): () => Pro
   // Logging is fail-closed: a logger that throws fails the whole report —
   // the handler then answers an empty account list. A log must never be
   // silently lost, and a broken logger must never be hidden.
-  const logProblem = (problem: string): void => {
-    deps.log?.(problem)
+  // Awaited so a logger that throws — or answers a rejected promise —
+  // fails this read instead of leaving an unhandled rejection behind.
+  const logProblem = async (problem: string): Promise<void> => {
+    await deps.log?.(problem)
   }
 
   // Credential identity: every observed change (sign-out, sign-in, switch)
@@ -408,7 +472,7 @@ export function createUsageReportHandler(deps: UsageHandlerDeps = {}): () => Pro
         problems = ["unexpected failure"]
       }
       const complete = account !== null && problems.length === 0
-      for (const problem of problems) logProblem(problem)
+      for (const problem of problems) await logProblem(problem)
       return account === null
         ? { result: { accounts: [] }, fingerprint: credential.fingerprint, generation: atGeneration, readAt: Date.now(), ttlMs: RETRY_TTL_MS }
         : {
@@ -446,7 +510,7 @@ export function createUsageReportHandler(deps: UsageHandlerDeps = {}): () => Pro
         // throttled so the page cannot spam the log.
         if (Date.now() - lastNoCredentialWarnAt >= WARN_ONCE_MS) {
           lastNoCredentialWarnAt = Date.now()
-          logProblem("no Vercel credential")
+          await logProblem("no Vercel credential")
         }
         return { accounts: [] }
       }
@@ -471,7 +535,7 @@ export function createUsageReportHandler(deps: UsageHandlerDeps = {}): () => Pro
       // unexpected error can reach the log or end the extension process.
       // (Even the logger may be the thing that failed.)
       try {
-        logProblem("unexpected failure")
+        await logProblem("unexpected failure")
       } catch {
         // A broken logger stays silent; the report is empty either way.
       }
@@ -483,7 +547,14 @@ export function createUsageReportHandler(deps: UsageHandlerDeps = {}): () => Pro
 export default defineExtension({
   activate(codeg) {
     const handler = createUsageReportHandler({
-      readCredential: () => resolveCredential(codeg),
+      readCredential: () =>
+        resolveCredential(
+          codeg,
+          process.env,
+          (source) => codeg.log.debug(`credential source: ${source}`),
+          // Only the host-provided data dir is ever consulted (guardrail S2).
+          typeof codeg.extension.dataDir === "string" ? join(codeg.extension.dataDir, "settings-secrets.json") : undefined,
+        ),
       log: (problem) => codeg.log.warn(`usageReport: ${problem}`),
     })
     codeg.contrib.handle("usageReport", "vercel", handler)

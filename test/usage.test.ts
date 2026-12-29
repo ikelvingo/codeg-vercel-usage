@@ -4,6 +4,9 @@
 // test-hardening requirements (§6).
 
 import { createHash } from "node:crypto"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import extension, { createUsageReportHandler, fetchUsage, readToken, resolveCredential } from "../src/index.js"
 import type { Credential, SecretStore, UsageHandlerDeps } from "../src/index.js"
@@ -87,6 +90,21 @@ const credential = (token: string): Credential => ({
   token,
   fingerprint: createHash("sha256").update(token).digest("hex").slice(0, 16),
 })
+
+/** Writes a Codeg-style owner-only secret file and answers its path. */
+function writeSecretFile(token: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "vercel-usage-test-"))
+  const file = join(dir, "settings-secrets.json")
+  writeFileSync(file, JSON.stringify({ format: 1, values: { token } }), { mode: 0o600 })
+  return file
+}
+
+function writeRaw(body: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "vercel-usage-test-"))
+  const file = join(dir, "settings-secrets.json")
+  writeFileSync(file, body, { mode: 0o600 })
+  return file
+}
 
 const ENV_NAMES = ["VERCEL_TOKEN", "VERCEL_API_TOKEN", "VERCEL_ACCESS_TOKEN", "AI_GATEWAY_API_KEY"] as const
 
@@ -194,6 +212,98 @@ describe("resolveCredential (contract §1)", () => {
 
   it("a keychain error falls back to the environment instead of dead-ending", async () => {
     await expect(resolveCredential(storeWith(TOKEN_B, true))).resolves.toEqual(credential(TOKEN_A))
+  })
+
+  it("a stored-but-unusable keychain answer governs: the file stays out (§2, review v1.5)", async () => {
+    const seen: string[] = []
+    const track = (source: string): void => {
+      seen.push(source)
+    }
+    vi.stubEnv("VERCEL_TOKEN", "")
+    const file = writeSecretFile(TOKEN_B) // a perfectly good file that must NOT be consulted
+    try {
+      await expect(resolveCredential(storeWith("   "), undefined, track, file)).resolves.toBeNull()
+      expect(seen).toEqual(["none"])
+    } finally {
+      rmSync(file)
+    }
+  })
+
+  it("a throwing onSource stays silent and never breaks the read (review v1.6)", async () => {
+    const file = writeSecretFile(TOKEN_B)
+    try {
+      await expect(
+        resolveCredential(storeWith(undefined), undefined, () => { throw new Error("diagnostics exploded") }, file),
+      ).resolves.toEqual(credential(TOKEN_B))
+    } finally {
+      rmSync(file)
+    }
+  })
+
+  it("a rejected onSource promise never becomes an unhandled rejection (review v1.6)", async () => {
+    vi.useRealTimers()
+    const rejections: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      rejections.push(reason)
+    }
+    process.on("unhandledRejection", onUnhandled)
+    const file = writeSecretFile(TOKEN_B)
+    try {
+      await resolveCredential(storeWith(undefined), undefined, () => Promise.reject(new Error("diagnostics lost")), file)
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(rejections).toEqual([])
+    } finally {
+      rmSync(file)
+      process.off("unhandledRejection", onUnhandled)
+    }
+  })
+
+  it("a keychain error is reported as its own source", async () => {
+    const seen: string[] = []
+    const track = (source: string): void => {
+      seen.push(source)
+    }
+    await resolveCredential(storeWith(TOKEN_B, true), undefined, track)
+    expect(seen).toEqual(["keychain-error"])
+  })
+
+  it("falls back to the host secret file when the keychain answers empty", async () => {
+    const seen: string[] = []
+    const track = (source: string): void => {
+      seen.push(source)
+    }
+    vi.stubEnv("VERCEL_TOKEN", "") // env must not mask the file result
+    const file = writeSecretFile(TOKEN_B)
+    try {
+      await expect(resolveCredential(storeWith(undefined), undefined, track, file)).resolves.toEqual(credential(TOKEN_B))
+      expect(seen).toEqual(["keychain-file"])
+    } finally {
+      rmSync(file)
+    }
+  })
+
+  it("ignores a secret file of the wrong format or an unusable token (§1)", async () => {
+    for (const body of ['{"format":2,"values":{"token":"x"}}', '{"format":1}', '{"format":1,"values":{"token":"bad key\\nnewline"}}', "not json"]) {
+      const file = writeRaw(body)
+      try {
+        vi.stubEnv("VERCEL_TOKEN", "") // nothing but the file may answer
+        await expect(resolveCredential(storeWith(undefined), undefined, undefined, file)).resolves.toBeNull()
+      } finally {
+        rmSync(file)
+      }
+    }
+  })
+
+  it("reports which side answered", async () => {
+    const seen: string[] = []
+    const track = (source: string): void => {
+      seen.push(source)
+    }
+    await resolveCredential(storeWith(TOKEN_B), undefined, track)
+    await resolveCredential(storeWith(undefined), undefined, track) // env answers
+    await resolveCredential(storeWith("   "), undefined, track) // stored unusable → env
+    await resolveCredential(storeWith(undefined), {}, track) // empty env: nothing anywhere
+    expect(seen).toEqual(["keychain", "env", "env", "none"])
   })
 })
 
@@ -469,6 +579,26 @@ describe("createUsageReportHandler: cache and generations (contract §4)", () =>
     process.off("unhandledRejection", onUnhandled)
   })
 
+  it("a logger that answers a rejected promise also fails closed, without an unhandled rejection (fault 5, review v1.5)", async () => {
+    vi.useRealTimers() // the unhandled-rejection check needs real macrotasks
+    const rejections: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      rejections.push(reason)
+    }
+    process.on("unhandledRejection", onUnhandled)
+    const read = makeFakeRead([{ label: "a", problems: ["gateway credits: HTTP 500"] }])
+    const handler = createUsageReportHandler({
+      readCredential: () => credential(TOKEN_A),
+      read,
+      log: () => Promise.reject(new Error("logger promise rejected")),
+    })
+    const results = await Promise.all([handler(), handler()])
+    for (const result of results) expect(result.accounts).toEqual([])
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(rejections).toEqual([])
+    process.off("unhandledRejection", onUnhandled)
+  })
+
   it("returns an empty report when the injected read throws", async () => {
     const log = vi.fn()
     const handler = createUsageReportHandler({
@@ -512,12 +642,13 @@ describe("the usageReport handler (fault matrix §5, logs §6)", () => {
   })
 
   it("fault 1: user bad JSON with the token inside → only the classification is logged", async () => {
+    // (the wiring's debug diagnostics are filtered out of these assertions)
     stubFetch((url) => (url.pathname === "/v2/user" ? { raw: `<html>${TOKEN_A}</html>` } : okRoutes()(url, undefined)))
     const host = await load()
     const result = (await host.requestContrib("usageReport", "vercel", {})) as UsageReportLike
     expect(result.accounts[0]?.label).toBe("Vercel") // the credits side really ran
     expect(result.accounts[0]?.balances).toHaveLength(3)
-    expect(host.logs.map((line) => line.message)).toEqual(["usageReport: user: invalid response"])
+    expect(host.logs.filter((line) => line.level === "warn").map((line) => line.message)).toEqual(["usageReport: user: invalid response"])
     await host.unload()
   })
 
@@ -529,7 +660,16 @@ describe("the usageReport handler (fault matrix §5, logs §6)", () => {
     const result = (await host.requestContrib("usageReport", "vercel", {})) as UsageReportLike
     expect(result.accounts[0]?.label).toBe("jdoe") // the identity side really ran
     expect(result.accounts[0]?.balances).toEqual([])
-    expect(host.logs.map((line) => line.message)).toEqual(["usageReport: gateway credits: HTTP 500"])
+    expect(host.logs.filter((line) => line.level === "warn").map((line) => line.message)).toEqual(["usageReport: gateway credits: HTTP 500"])
+    await host.unload()
+  })
+
+  it("the wiring reports its credential source once per call at debug level", async () => {
+    stubFetch(okRoutes())
+    const host = await load()
+    await host.requestContrib("usageReport", "vercel", {})
+    const debug = host.logs.filter((line) => line.level === "debug").map((line) => line.message)
+    expect(debug).toContain("credential source: env")
     await host.unload()
   })
 
@@ -543,7 +683,7 @@ describe("the usageReport handler (fault matrix §5, logs §6)", () => {
     const host = await load()
     const result = (await host.requestContrib("usageReport", "vercel", {})) as UsageReportLike
     expect(result.accounts).toEqual([])
-    expect(host.logs.map((line) => line.message).sort()).toEqual([
+    expect(host.logs.filter((line) => line.level === "warn").map((line) => line.message).sort()).toEqual([
       "usageReport: gateway credits: network error",
       "usageReport: user: network error",
     ])
@@ -562,7 +702,7 @@ describe("the usageReport handler (fault matrix §5, logs §6)", () => {
     const host = await load()
     const result = (await host.requestContrib("usageReport", "vercel", {})) as UsageReportLike
     expect(result.accounts).toEqual([])
-    expect(host.logs.map((line) => line.message)).toEqual(["usageReport: unexpected failure"])
+    expect(host.logs.filter((line) => line.level === "warn").map((line) => line.message)).toEqual(["usageReport: unexpected failure"])
     await host.unload()
   })
 
@@ -612,7 +752,7 @@ describe("the usageReport handler (fault matrix §5, logs §6)", () => {
     const host = await load()
     const result = (await host.requestContrib("usageReport", "vercel", {})) as UsageReportLike
     expect(result.accounts).toEqual([])
-    expect(host.logs.map((line) => line.message).sort()).toEqual([
+    expect(host.logs.filter((line) => line.level === "warn").map((line) => line.message).sort()).toEqual([
       "usageReport: gateway credits: timeout",
       "usageReport: user: timeout",
     ])
@@ -630,7 +770,7 @@ describe("the usageReport handler (fault matrix §5, logs §6)", () => {
     const first = (await host.requestContrib("usageReport", "vercel", {})) as UsageReportLike
     expect(first.accounts[0]?.balances?.map((balance) => balance.remaining)).toEqual([999])
     expect(first.accounts[0]?.windows).toEqual([])
-    expect(host.logs.map((line) => line.message)).toEqual(["usageReport: gateway credits: unexpected token_pass shape"])
+    expect(host.logs.filter((line) => line.level === "warn").map((line) => line.message)).toEqual(["usageReport: gateway credits: unexpected token_pass shape"])
     // 15 s TTL: refetch at 15,000 ms, not before.
     vi.setSystemTime(new Date(Date.now() + 14_999))
     await host.requestContrib("usageReport", "vercel", {})

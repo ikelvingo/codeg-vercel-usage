@@ -15,11 +15,11 @@
 
 ### 凭证来源（按优先级）
 
-1. **扩展的 `token` 设置**——在扩展设置里粘贴一次 token 即可；Codeg 存入**系统密钥链**，永不再回显，只能重新填入更换。推荐来源。
+1. **扩展的 `token` 设置**——在扩展设置里粘贴一次 token 即可；Codeg 存入**系统密钥链**（无 keyring 时存其 owner-only 每扩展 secret 文件），永不再回显，只能重新填入更换。推荐来源。
 2. 环境变量，按顺序取**第一个已定义者**（即使为**空**，视为显式登出）：`VERCEL_TOKEN`、`VERCEL_API_TOKEN`、`VERCEL_ACCESS_TOKEN`、`AI_GATEWAY_API_KEY`。适用于不被 Codeg 过滤 env 的环境。
 3. 都没有 → 卡片不显示（不造假账号、不刷错误）。
 
-扩展**不读取任何本地凭证文件**。
+除上述两个端点外，扩展只读取 Codeg 自身的每扩展 secret 文件（只读）——不读其他本地凭证文件。
 
 **AI Gateway API key**（`vck_…`）只能答 credits 侧；卡片以纯 `Vercel` 标签显示、无套餐。**Vercel access token** 两侧都答。
 
