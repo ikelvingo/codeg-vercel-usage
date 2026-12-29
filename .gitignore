@@ -1,0 +1,7 @@
+node_modules/
+dist/
+
+# never commit secrets or local env
+.env*
+*.zip
+.DS_Store

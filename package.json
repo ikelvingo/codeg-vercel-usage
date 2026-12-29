@@ -1,0 +1,20 @@
+{
+  "name": "codeg-vercel-usage",
+  "version": "0.2.1",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "validate": "codeg-cli extension validate dist",
+    "dev": "vitest",
+    "pack": "codeg-cli extension pack dist",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@spacering-net/codeg-extension": "^1.4.2",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.2",
+    "typescript": "~5.8.3",
+    "vitest": "^5.1.2"
+  }
+}

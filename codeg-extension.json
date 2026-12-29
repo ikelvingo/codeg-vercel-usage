@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "id": "ikelvingo.vercel-usage",
+  "version": "0.2.1",
+  "codeg": ">=0.56.0",
+  "api": 1,
+  "title": {
+    "en": "Vercel Usage",
+    "zh-CN": "Vercel 用量"
+  },
+  "description": {
+    "en": "Shows your Vercel account, plan, AI Gateway credit balance, lifetime spend and the Token Pass 5-hour window on Codeg's usage limits page.",
+    "zh-CN": "在 Codeg 用量限额页显示 Vercel 账号、套餐、AI Gateway 余额、累计消费与 Token Pass 5 小时窗口。"
+  },
+  "icon": "cloud",
+  "runtime": {
+    "node": ">=20",
+    "main": "dist/index.js"
+  },
+  "capabilities": [],
+  "contributes": {
+    "settings": {
+      "version": 1,
+      "fields": [
+        {
+          "key": "token",
+          "type": "string",
+          "secret": true,
+          "title": {
+            "en": "Vercel access token",
+            "zh-CN": "Vercel 访问令牌"
+          },
+          "description": {
+            "en": "A Vercel access token (or an AI Gateway API key). Stored in the system keychain, never shown again — replace it by entering a new one. Falls back to the VERCEL_TOKEN-family environment variables when empty.",
+            "zh-CN": "Vercel access token（或 AI Gateway API key）。存入系统密钥链，不再回显——更换时重新填入即可。为空时回退到 VERCEL_TOKEN 系列环境变量。"
+          },
+          "placeholder": {
+            "en": "vercel_… / vck_…",
+            "zh-CN": "vercel_… / vck_…"
+          }
+        }
+      ]
+    },
+    "usageSources": [
+      {
+        "id": "vercel",
+        "title": {
+          "en": "Vercel",
+          "zh-CN": "Vercel"
+        },
+        "icon": "cloud"
+      }
+    ]
+  }
+}
